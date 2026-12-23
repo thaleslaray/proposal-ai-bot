@@ -29,7 +29,7 @@ serve(async (req) => {
     }
 
     // Gerar código de 6 dígitos
-    const code = Math.floor(100000 + Math.random() * 900000).toString();
+    const code = (100000 + (crypto.getRandomValues(new Uint32Array(1))[0] % 900000)).toString();
     console.log('🔢 Generated OTP code');
     
     // Salvar no banco com expiração de 10 minutos
@@ -37,21 +37,24 @@ serve(async (req) => {
     const supabaseServiceKey = Deno.env.get('SUPABASE_SERVICE_ROLE_KEY')!;
     const supabase = createClient(supabaseUrl, supabaseServiceKey);
     
-    const expiresAt = new Date(Date.now() + 10 * 60 * 1000);
-    
-    const { error: dbError } = await supabase
-      .from('otp_codes')
-      .insert({
-        phone: cleanPhone,
-        code,
-        expires_at: expiresAt.toISOString()
-      });
+    // O banco grava o código e recusa envio em excesso para o mesmo número
+    const { data: allowed, error: dbError } = await supabase.rpc('register_otp', {
+      p_phone: cleanPhone,
+      p_code: code,
+    });
     
     if (dbError) {
       console.error('❌ Database error:', dbError);
       return new Response(
         JSON.stringify({ error: 'Erro ao processar solicitação' }),
         { status: 500, headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
+      );
+    }
+    
+    if (allowed !== true) {
+      return new Response(
+        JSON.stringify({ error: 'Muitos pedidos de código. Aguarde alguns minutos.' }),
+        { status: 429, headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
       );
     }
     

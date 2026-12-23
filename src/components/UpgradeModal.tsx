@@ -97,6 +97,16 @@ export const UpgradeModal = ({ open, onOpenChange, currentPlan }: UpgradeModalPr
       return;
     }
 
+    // O servidor só valida o e-mail da própria conta
+    if (validationEmail.trim().toLowerCase() !== user.email?.toLowerCase()) {
+      toast({
+        title: 'Use o e-mail da sua conta',
+        description: 'Se você comprou com outro e-mail, fale com o suporte.',
+        variant: 'destructive',
+      });
+      return;
+    }
+
     setIsValidating(true);
 
     try {

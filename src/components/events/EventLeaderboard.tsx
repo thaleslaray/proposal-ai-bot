@@ -49,7 +49,7 @@ export const EventLeaderboard = ({ eventSlug, eventStatus }: EventLeaderboardPro
         user_id,
           prds_created,
           points,
-          profiles!inner(name, avatar_url, username)
+          profiles:public_profiles!inner(name, avatar_url, username)
         `
         )
         .eq('event_slug', eventSlug)

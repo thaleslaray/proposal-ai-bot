@@ -1,6 +1,7 @@
 import "https://deno.land/x/xhr@0.1.0/mod.ts";
 import { serve } from "https://deno.land/std@0.168.0/http/server.ts";
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2.47.14";
+import { deny, getCaller, isAdmin } from "../_shared/auth.ts";
 
 const corsHeaders = {
   'Access-Control-Allow-Origin': '*',
@@ -23,6 +24,10 @@ serve(async (req) => {
   }
 
   const supabase = createClient(SUPABASE_URL, SUPABASE_SERVICE_ROLE_KEY);
+
+  const caller = await getCaller(req, supabase);
+  if (!caller) return deny(401, 'Não autenticado', corsHeaders);
+  if (!(await isAdmin(caller.id, supabase))) return deny(403, 'Apenas administradores', corsHeaders);
 
   try {
     const { dryRun = false, category = null, limit = 20, offset = 0 } = await req.json().catch(() => ({}));

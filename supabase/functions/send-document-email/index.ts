@@ -1,5 +1,7 @@
 import { serve } from "https://deno.land/std@0.190.0/http/server.ts";
 import { Resend } from "https://esm.sh/resend@4.0.0";
+import { createClient } from "https://esm.sh/@supabase/supabase-js@2.75.0";
+import { deny, getCaller, isPlaceholderEmail, isServiceCall } from "../_shared/auth.ts";
 
 const resend = new Resend(Deno.env.get("RESEND_API_KEY"));
 
@@ -26,7 +28,20 @@ const handler = async (req: Request): Promise<Response> => {
       timestamp: new Date().toISOString()
     });
 
-    const { document, userEmail, userName }: SendDocumentEmailRequest = await req.json();
+    const serviceKey = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY");
+    const fromService = isServiceCall(req, serviceKey);
+    const caller = fromService
+      ? null
+      : await getCaller(req, createClient(Deno.env.get("SUPABASE_URL")!, serviceKey!));
+    if (!fromService && !caller) return deny(401, "Não autenticado", corsHeaders);
+
+    const body: SendDocumentEmailRequest = await req.json();
+    const { document, userName } = body;
+    // Usuário só manda e-mail para si mesmo.
+    const userEmail = fromService ? body.userEmail : caller!.email;
+    if (!fromService && isPlaceholderEmail(userEmail)) {
+      return deny(403, "Sua conta não tem e-mail cadastrado", corsHeaders);
+    }
     
     console.log('📦 Body recebido:', {
       hasDocument: !!document,
@@ -136,8 +151,7 @@ const handler = async (req: Request): Promise<Response> => {
     
     return new Response(
       JSON.stringify({ 
-        error: error.message || "Erro ao enviar e-mail",
-        details: error.stack,
+        error: "Erro ao enviar e-mail",
         timestamp: new Date().toISOString()
       }),
       {
