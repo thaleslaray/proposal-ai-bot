@@ -70,7 +70,7 @@ Deno.serve(async (req) => {
         user_id,
         prds_created,
         points,
-        profiles!inner(name, avatar_url, username)
+        profiles:public_profiles!inner(name, avatar_url, username)
       `)
       .eq('event_slug', event_slug)
       .order('points', { ascending: false })
@@ -87,7 +87,7 @@ Deno.serve(async (req) => {
         created_at,
         points_earned,
         user_id,
-        profiles!event_actions_user_id_fkey(name, avatar_url, username),
+        profiles:public_profiles!event_actions_user_id_fkey(name, avatar_url, username),
         document_history!event_actions_prd_id_fkey(id, description, idea_preview)
       `)
       .eq('event_slug', event_slug)

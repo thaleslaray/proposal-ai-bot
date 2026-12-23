@@ -150,7 +150,7 @@ export default function EditProfile() {
 
       // Verificar se username já existe (exceto o próprio)
       const { data: existingUser } = await supabase
-        .from('profiles')
+        .from('public_profiles')
         .select('id')
         .ilike('username', sanitizedUsername)
         .neq('id', user!.id)

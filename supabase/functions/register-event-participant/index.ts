@@ -1,4 +1,5 @@
 import { createClient } from 'https://esm.sh/@supabase/supabase-js@2.75.0';
+import { deny, getCaller } from '../_shared/auth.ts';
 
 const corsHeaders = {
   'Access-Control-Allow-Origin': '*',
@@ -16,7 +17,11 @@ Deno.serve(async (req) => {
       Deno.env.get('SUPABASE_SERVICE_ROLE_KEY') ?? ''
     );
 
-    const { event_slug, user_id, acquisition_metadata } = await req.json();
+    const caller = await getCaller(req, supabase);
+    if (!caller) return deny(401, 'Não autenticado', corsHeaders);
+    const user_id = caller.id;
+
+    const { event_slug, acquisition_metadata } = await req.json();
 
     console.log('📝 Registrando participante:', { event_slug, user_id, has_utm: !!acquisition_metadata });
 

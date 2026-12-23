@@ -1,5 +1,6 @@
 import { serve } from "https://deno.land/std@0.168.0/http/server.ts";
 import { createClient } from 'https://esm.sh/@supabase/supabase-js@2.75.0';
+import { deny, getCaller, isAdmin, isPlaceholderEmail } from '../_shared/auth.ts';
 
 const corsHeaders = {
   'Access-Control-Allow-Origin': '*',
@@ -19,17 +20,34 @@ serve(async (req) => {
   }
 
   try {
-    const { user_id, email, force_revalidate } = await req.json();
-    
-    console.log('🔍 Validando acesso Hotmart para:', { user_id, email, force_revalidate });
-    
-    if (!email) {
-      throw new Error('Email é obrigatório para validação');
-    }
+    const body = await req.json().catch(() => ({}));
+    const { force_revalidate } = body;
     
     const supabaseUrl = Deno.env.get('SUPABASE_URL')!;
     const supabaseServiceKey = Deno.env.get('SUPABASE_SERVICE_ROLE_KEY')!;
     const supabase = createClient(supabaseUrl, supabaseServiceKey);
+    
+    const caller = await getCaller(req, supabase);
+    if (!caller) return deny(401, 'Não autenticado', corsHeaders);
+    
+    // Só admin valida outra conta ou outro e-mail. Para os demais, vale o token.
+    const admin = await isAdmin(caller.id, supabase);
+    const user_id: string = admin && body.user_id ? body.user_id : caller.id;
+    let email: string | null = caller.email;
+    if (admin && body.email) {
+      email = body.email;
+    } else if (user_id !== caller.id) {
+      const { data } = await supabase.auth.admin.getUserById(user_id);
+      email = data?.user?.email ?? null;
+    } else if (body.email && body.email.trim().toLowerCase() !== caller.email?.toLowerCase()) {
+      return deny(403, 'Use o e-mail da sua conta. Para outro e-mail de compra, fale com o suporte.', corsHeaders);
+    }
+    
+    console.log('🔍 Validando acesso Hotmart para:', { user_id, force_revalidate });
+    
+    if (!email) {
+      throw new Error('Email é obrigatório para validação');
+    }
     
     // 1. Verificar cache válido (não expirado E success) - Skip if force_revalidate
     if (!force_revalidate) {
@@ -289,7 +307,7 @@ serve(async (req) => {
       });
     
     // Atualizar email no perfil se fornecido
-    if (user_id && email) {
+    if (user_id && !isPlaceholderEmail(email)) {
       const { error: profileError } = await supabase
         .from('profiles')
         .update({ email })

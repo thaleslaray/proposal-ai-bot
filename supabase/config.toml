@@ -34,8 +34,6 @@ verify_jwt = true
 [functions.send-document-email]
 verify_jwt = true
 
-[functions.test-hotmart-auth]
-verify_jwt = false
 
 [functions.validate-hotmart-access]
 verify_jwt = true
@@ -59,4 +57,4 @@ verify_jwt = true
 verify_jwt = true
 
 [functions.recategorize-all-prds]
-verify_jwt = false
+verify_jwt = true

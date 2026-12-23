@@ -1,4 +1,5 @@
 import { createClient } from 'https://esm.sh/@supabase/supabase-js@2.75.0';
+import { deny, getCaller } from '../_shared/auth.ts';
 
 const corsHeaders = {
   'Access-Control-Allow-Origin': '*',
@@ -12,7 +13,7 @@ const corsHeaders = {
  * Permite rastrear re-engajamento e novas campanhas após cadastro inicial.
  * 
  * Body:
- * - user_id: UUID do usuário
+ * (o usuário vem do token)
  * - utm_params: { utm_source?, utm_medium?, utm_campaign?, utm_term?, utm_content?, ref_code?, referrer?, landing_page?, fbclid?, gclid? }
  * 
  * Lógica:
@@ -31,11 +32,15 @@ Deno.serve(async (req) => {
       Deno.env.get('SUPABASE_SERVICE_ROLE_KEY') ?? ''
     );
 
-    const { user_id, utm_params } = await req.json();
+    const caller = await getCaller(req, supabase);
+    if (!caller) return deny(401, 'Não autenticado', corsHeaders);
+    const user_id = caller.id;
 
-    if (!user_id || !utm_params) {
+    const { utm_params } = await req.json();
+
+    if (!utm_params) {
       return new Response(
-        JSON.stringify({ error: 'user_id e utm_params são obrigatórios' }),
+        JSON.stringify({ error: 'utm_params é obrigatório' }),
         { headers: { ...corsHeaders, 'Content-Type': 'application/json' }, status: 400 }
       );
     }

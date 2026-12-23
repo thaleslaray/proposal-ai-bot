@@ -11,8 +11,7 @@ import {
 } from '@/components/ui/table';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
-import { Input } from '@/components/ui/input';
-import { AlertCircle, RefreshCw, Eye, Loader2, FlaskConical } from 'lucide-react';
+import { AlertCircle, RefreshCw, Eye } from 'lucide-react';
 import { toast } from 'sonner';
 import { format } from 'date-fns';
 import { debugLog } from '@/utils/debugLogger';
@@ -34,9 +33,6 @@ export const HotmartValidationErrors = () => {
   const [errors, setErrors] = useState<ValidationError[]>([]);
   const [loading, setLoading] = useState(true);
   const [retrying, setRetrying] = useState<string | null>(null);
-  const [showTestForm, setShowTestForm] = useState(false);
-  const [testEmail, setTestEmail] = useState('');
-  const [testLoading, setTestLoading] = useState(false);
 
   useEffect(() => {
     loadErrors();
@@ -101,45 +97,6 @@ export const HotmartValidationErrors = () => {
     }
   };
 
-  const handleTestHotmart = async () => {
-    setTestLoading(true);
-    try {
-      const { data, error } = await supabase.functions.invoke('test-hotmart-auth', {
-        body: { email: testEmail },
-      });
-
-      if (error) throw error;
-
-      if (data?.success) {
-        const validTransactions = data.validTransactions || [];
-        const hasAccess = validTransactions.length > 0;
-
-        if (hasAccess) {
-          // Extrair nomes dos produtos
-          const productNames = validTransactions.map(
-            (t: { productName: string; type: string }) =>
-              `${t.productName} (${t.type === 'subscription' ? 'Assinatura' : 'Compra única'})`
-          );
-
-          toast.success(data.message || '✅ Acesso liberado!', {
-            description: `Produtos encontrados:\n${productNames.join('\n')}`,
-            duration: 5000,
-          });
-        } else {
-          toast.info('Nenhuma assinatura ativa encontrada', {
-            description: `Total verificado: ${data.summary?.totalSubscriptions || 0} assinaturas, ${data.summary?.totalPurchases || 0} compras`,
-          });
-        }
-      } else {
-        toast.error(data?.error || 'Erro desconhecido');
-      }
-    } catch (err) {
-      toast.error('Erro ao testar Hotmart');
-    } finally {
-      setTestLoading(false);
-    }
-  };
-
   const getStatusBadge = (status: string) => {
     switch (status) {
       case 'error':
@@ -172,43 +129,8 @@ export const HotmartValidationErrors = () => {
               <AlertCircle className="w-5 h-5 text-green-500" />
               Validações Hotmart
             </CardTitle>
-            <Button
-              onClick={() => setShowTestForm(!showTestForm)}
-              variant="outline"
-              size="sm"
-              className="md:w-auto border-4 border-black shadow-brutal hover:shadow-brutal-hover transition-brutal bg-white text-[#0a0a0a] font-bold"
-            >
-              <FlaskConical className="w-4 h-4 md:mr-2" />
-              <span className="hidden md:inline">Testar Hotmart</span>
-            </Button>
           </div>
         </CardHeader>
-        {showTestForm && (
-          <div className="px-6 pb-4 space-y-3 border-b border-black">
-            <Input
-              type="email"
-              placeholder="email@exemplo.com"
-              value={testEmail}
-              onChange={e => setTestEmail(e.target.value)}
-              disabled={testLoading}
-              className="bg-white border-4 border-black text-[#0a0a0a] font-bold placeholder:text-[#666666]"
-            />
-            <Button
-              onClick={handleTestHotmart}
-              disabled={testLoading || !testEmail.trim()}
-              className="w-full bg-[#FF6B35] text-white border-4 border-black shadow-brutal hover:shadow-brutal-hover transition-brutal font-black"
-            >
-              {testLoading ? (
-                <>
-                  <Loader2 className="mr-2 h-4 w-4 animate-spin" />
-                  Buscando...
-                </>
-              ) : (
-                '🔍 Buscar Assinatura'
-              )}
-            </Button>
-          </div>
-        )}
         <CardContent>
           <p className="text-[#666666] font-bold">✅ Nenhum erro de validação no momento!</p>
         </CardContent>
@@ -227,44 +149,8 @@ export const HotmartValidationErrors = () => {
               {errors.length}
             </Badge>
           </CardTitle>
-          <Button
-            onClick={() => setShowTestForm(!showTestForm)}
-            className="w-auto h-8 bg-accent text-accent-foreground border-brutal shadow-brutal hover:shadow-brutal-hover transition-brutal font-bold uppercase tracking-wide"
-            size="sm"
-          >
-            <FlaskConical className="w-4 h-4 md:mr-2" />
-            <span className="hidden md:inline">{showTestForm ? 'Ocultar' : 'Testar'}</span>
-          </Button>
         </div>
       </CardHeader>
-      {showTestForm && (
-        <div className="px-4 md:px-6 pb-4 space-y-3 border-b border-brutal">
-          <div className="flex flex-col sm:flex-row gap-2">
-            <Input
-              type="email"
-              placeholder="email@exemplo.com"
-              value={testEmail}
-              onChange={e => setTestEmail(e.target.value)}
-              disabled={testLoading}
-              className="flex-1 bg-card border-brutal text-foreground font-bold"
-            />
-            <Button
-              onClick={handleTestHotmart}
-              disabled={testLoading || !testEmail.trim()}
-              className="w-full sm:w-auto bg-accent text-accent-foreground border-brutal shadow-brutal hover:shadow-brutal-hover transition-brutal font-bold uppercase"
-            >
-              {testLoading ? (
-                <>
-                  <Loader2 className="mr-2 h-4 w-4 animate-spin" />
-                  Buscando...
-                </>
-              ) : (
-                '🔍 Buscar'
-              )}
-            </Button>
-          </div>
-        </div>
-      )}
       <CardContent>
         {/* Desktop: Tabela */}
         <div className="hidden md:block">

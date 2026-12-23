@@ -1,5 +1,6 @@
 import "https://deno.land/x/xhr@0.1.0/mod.ts";
 import { serve } from "https://deno.land/std@0.168.0/http/server.ts";
+import { deny, getCaller } from "../_shared/auth.ts";
 
 const corsHeaders = {
   'Access-Control-Allow-Origin': '*',
@@ -135,6 +136,9 @@ serve(async (req) => {
     return new Response(null, { headers: corsHeaders });
   }
 
+  // Desfaz a cobrança quando nenhum documento é entregue.
+  let refund = async () => {};
+
   try {
     const body = await req.json();
     const { idea, category, category_metadata } = body;
@@ -158,124 +162,19 @@ serve(async (req) => {
     const { createClient } = await import('https://esm.sh/@supabase/supabase-js@2.75.0');
     const supabase = createClient(supabaseUrl, supabaseServiceKey);
 
-    let userId: string | null = null;
-
-    // Tentar extrair user_id do header (opcional)
-    const authHeader = req.headers.get('Authorization');
-    if (authHeader) {
-      try {
-        const token = authHeader.replace('Bearer ', '');
-        const { data: { user } } = await supabase.auth.getUser(token);
-        userId = user?.id || null;
-      } catch (e) {
-        console.log('⚠️ Failed to get user, continuing as anonymous');
-      }
-    }
+    // Só gera para usuário logado: a chave pública sozinha não basta.
+    const caller = await getCaller(req, supabase);
+    if (!caller) return deny(401, 'Faça login para gerar documentos', corsHeaders);
+    const userId: string = caller.id;
 
     // Perfil já foi criado pela edge function de autenticação (verify-whatsapp-otp)
     // Não é mais necessário criar perfil aqui
 
-    // Rate limiting baseado em role
-    if (userId) {
-      console.log('🔐 Verificando role do usuário:', userId);
-      
-      // Verificar se é admin
-      const { data: isAdminData, error: adminError } = await supabase.rpc('has_role', {
-        _user_id: userId,
-        _role: 'admin'
-      });
-      
-      if (adminError) {
-        console.error('❌ Erro ao verificar role admin:', adminError);
-      }
-      
-      const isAdmin = isAdminData === true;
-      
-      // Verificar se é student
-      const { data: isStudentData, error: studentError } = await supabase.rpc('has_role', {
-        _user_id: userId,
-        _role: 'student'
-      });
-      
-      if (studentError) {
-        console.error('❌ Erro ao verificar role student:', studentError);
-      }
-      
-      const isStudent = isStudentData === true;
-      
-      // Verificar se é lifetime
-      const { data: isLifetimeData, error: lifetimeError } = await supabase.rpc('has_role', {
-        _user_id: userId,
-        _role: 'lifetime'
-      });
-      
-      if (lifetimeError) {
-        console.error('❌ Erro ao verificar role lifetime:', lifetimeError);
-      }
-      
-      const isLifetime = isLifetimeData === true;
-      
-      console.log(`👤 Roles do usuário - Admin: ${isAdmin}, Lifetime: ${isLifetime}, Student: ${isStudent}`);
-      
-      // Rate limiting dinâmico baseado em configuração
-      console.log('🔐 Verificando limite de PRD para usuário:', userId);
-      
-      // Buscar limite do usuário via função
-      const { data: limitData, error: limitError } = await supabase.rpc('get_prd_limit', {
-        _user_id: userId
-      });
-      
-      if (limitError) {
-        console.error('❌ Erro ao buscar limite:', limitError);
-      }
-      
-      const dailyLimit = (limitData as number) ?? 1;
-      console.log(`📊 Limite diário do usuário: ${dailyLimit === -1 ? 'ILIMITADO' : dailyLimit}`);
-      
-      // ========================================
-      // RATE LIMITING: Verificar limite ANTES (sem incrementar ainda)
-      // ========================================
-      const { data: currentUsage, error: usageCheckError } = await supabase
-        .from('prd_usage_tracking')
-        .select('usage_count, usage_date')
-        .eq('user_id', userId)
-        .maybeSingle();
-      
-      if (usageCheckError) {
-        console.error('❌ Erro ao verificar uso:', usageCheckError);
-      }
-      
-      // Resetar se mudou de dia
-      const today = new Date().toISOString().split('T')[0];
-      const usageDate = currentUsage?.usage_date;
-      const currentCount = (usageDate === today) ? (currentUsage?.usage_count || 0) : 0;
-      
-      console.log(`📊 Uso atual: ${currentCount}/${dailyLimit === -1 ? 'ILIMITADO' : dailyLimit}`);
-      
-      // Verificar se atingiu limite (apenas se não for ilimitado)
-      if (dailyLimit !== -1 && currentCount >= dailyLimit) {
-        const resetTime = new Date();
-        resetTime.setDate(resetTime.getDate() + 1);
-        resetTime.setHours(0, 0, 0, 0);
-        
-        console.log(`🚫 Limite atingido: ${currentCount}/${dailyLimit}`);
-        
-        return new Response(
-          JSON.stringify({ 
-            error: `⏱️ Limite diário atingido (${currentCount}/${dailyLimit} PRDs). Faça upgrade para ter mais gerações!`,
-            resetTime: resetTime.toISOString(),
-            limit: dailyLimit,
-            currentUsage: currentCount
-          }),
-          { 
-            status: 429, 
-            headers: { ...corsHeaders, 'Content-Type': 'application/json' } 
-          }
-        );
-      }
-      
-      console.log(`✅ Rate limit OK: ${currentCount}/${dailyLimit === -1 ? 'ILIMITADO' : dailyLimit}`);
-    }
+    const { data: limitData, error: limitError } = await supabase.rpc('get_prd_limit', {
+      _user_id: userId
+    });
+    if (limitError) throw new Error('Erro ao buscar limite');
+    const dailyLimit = (limitData as number) ?? 1;
 
     const OPENAI_API_KEY = Deno.env.get("OPENAI_API_KEY");
     if (!OPENAI_API_KEY) {
@@ -338,6 +237,33 @@ Estruture o PRD da seguinte forma:
 - Melhorias futuras (Fase 2)
 - Visão de longo prazo (Fase 3)`;
 
+    // Cobra antes da IA, numa operação atômica do banco: pedidos simultâneos não passam do limite.
+    const { data: usageData, error: usageLimitError } = await supabase.rpc('check_and_increment_prd_usage', {
+      p_user_id: userId,
+      p_daily_limit: dailyLimit
+    });
+    if (usageLimitError) throw new Error('Erro ao verificar limite');
+    if (!usageData?.[0]?.allowed) {
+      const used = usageData?.[0]?.current_count;
+      const resetTime = new Date();
+      resetTime.setDate(resetTime.getDate() + 1);
+      resetTime.setHours(0, 0, 0, 0);
+      return new Response(
+        JSON.stringify({
+          error: `⏱️ Limite diário atingido (${used}/${dailyLimit} PRDs). Faça upgrade para ter mais gerações!`,
+          resetTime: resetTime.toISOString(),
+          limit: dailyLimit,
+          currentUsage: used
+        }),
+        { status: 429, headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
+      );
+    }
+    refund = async () => {
+      refund = async () => {};
+      const { error } = await supabase.rpc('refund_prd_usage', { p_user_id: userId });
+      if (error) console.error('❌ Erro ao devolver cota:', error);
+    };
+
     const response = await fetch("https://api.openai.com/v1/chat/completions", {
       method: "POST",
       headers: {
@@ -358,6 +284,8 @@ Estruture o PRD da seguinte forma:
       // Log detailed error server-side only
       const errorText = await response.text();
       console.error('[INTERNAL] OpenAI API error:', response.status, errorText);
+      
+      await refund();
       
       // Return generic error to client
       return new Response(
@@ -385,6 +313,7 @@ Estruture o PRD da seguinte forma:
     }
 
     console.log('Documento gerado com sucesso');
+    refund = async () => {};
     
     // Registrar uso com tokens e custo
     if (userId) {
@@ -506,24 +435,6 @@ Estruture o PRD da seguinte forma:
             await registerEventAction(userId, insertedDoc.id, generatedText.length, supabase);
           }
           
-          // ✅ INCREMENTAR CONTADOR APENAS APÓS SALVAR COM SUCESSO
-          // Buscar limite atual do usuário
-          const { data: currentLimitData } = await supabase.rpc('get_prd_limit', {
-            _user_id: userId
-          });
-          const userLimit = (currentLimitData as number) ?? 1;
-          
-          const { data: usageData, error: usageIncrementError } = await supabase.rpc('check_and_increment_prd_usage', {
-            p_user_id: userId,
-            p_daily_limit: userLimit
-          });
-          
-          if (usageIncrementError) {
-            console.error('⚠️ Erro ao incrementar contador (documento já foi salvo):', usageIncrementError);
-          } else {
-            console.log('✅ Contador de uso incrementado:', usageData?.[0]?.current_count);
-          }
-          
           // Calcular badges do usuário após salvar documento
           try {
             await supabase.rpc('calculate_user_badges', { target_user_id: userId });
@@ -578,6 +489,7 @@ Estruture o PRD da seguinte forma:
     );
   } catch (error) {
     console.error('Error in generate-prd function:', error);
+    await refund();
     return new Response(
       JSON.stringify({ 
         error: error instanceof Error ? error.message : 'Erro desconhecido' 

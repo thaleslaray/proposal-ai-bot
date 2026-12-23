@@ -1,5 +1,6 @@
 import { serve } from "https://deno.land/std@0.168.0/http/server.ts";
 import { createClient } from 'https://esm.sh/@supabase/supabase-js@2.75.0';
+import { isPlaceholderEmail } from '../_shared/auth.ts';
 
 const corsHeaders = {
   'Access-Control-Allow-Origin': '*',
@@ -50,19 +51,13 @@ serve(async (req) => {
     const supabaseServiceKey = Deno.env.get('SUPABASE_SERVICE_ROLE_KEY')!;
     const supabase = createClient(supabaseUrl, supabaseServiceKey);
     
-    // Verificar código OTP
-    const { data: otpData, error: otpError } = await supabase
-      .from('otp_codes')
-      .select('*')
-      .eq('phone', cleanPhone)
-      .eq('code', code)
-      .eq('verified', false)
-      .gt('expires_at', new Date().toISOString())
-      .order('created_at', { ascending: false })
-      .limit(1)
-      .single();
+    // Confere o código no banco, que limita as tentativas
+    const { data: otpOk, error: otpError } = await supabase.rpc('consume_otp', {
+      p_phone: cleanPhone,
+      p_code: String(code ?? ''),
+    });
     
-    if (otpError || !otpData) {
+    if (otpError || otpOk !== true) {
       console.error('❌ Invalid or expired OTP');
       return new Response(
         JSON.stringify({ error: 'Código inválido ou expirado' }),
@@ -72,12 +67,6 @@ serve(async (req) => {
     
     console.log('✅ OTP verified successfully');
     
-    // Marcar OTP como verificado
-    await supabase
-      .from('otp_codes')
-      .update({ verified: true })
-      .eq('id', otpData.id);
-    
     // BUSCAR APENAS POR TELEFONE E.164 (chave primária)
     console.log('🔍 Buscando usuário por telefone E.164:', cleanPhone);
     
@@ -85,13 +74,21 @@ serve(async (req) => {
       search_phone: cleanPhone
     });
     
+    const fail = (error: string) => new Response(
+      JSON.stringify({ error }),
+      { status: 500, headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
+    );
+    
     if (queryError) {
       console.error('❌ Erro ao buscar usuário:', queryError);
+      return fail('Erro ao buscar dados do usuário');
     }
     
     let userId: string;
     let isNewUser = false;
-    const consistentEmail = email || `${cleanPhone}@whatsapp.auth`;
+    // E-mail da CONTA: é com ele que a sessão é criada. Nunca vem do corpo para conta existente.
+    let authEmail: string;
+    const placeholderEmail = `${cleanPhone}@whatsapp.auth`;
     
     // RPC retorna array, não objeto único
     if (userByPhone && userByPhone.length > 0) {
@@ -109,39 +106,47 @@ serve(async (req) => {
       }
       
       userId = user.id;
+      authEmail = user.email || placeholderEmail;
       
-      console.log('📝 Atualizando: email, nome e telefone');
-      await supabase.auth.admin.updateUserById(userId, {
+      // O código prova o telefone, não o e-mail digitado: o e-mail da conta não muda aqui.
+      const { error: updateError } = await supabase.auth.admin.updateUserById(userId, {
         phone: cleanPhone,
         phone_confirm: true,
-        email: consistentEmail,
-        email_confirm: true,
-        user_metadata: {
-          name: name || '',
-          email: email || '',
-        },
+        ...(user.email ? {} : { email: authEmail, email_confirm: true }),
+        ...(name ? { user_metadata: { name } } : {}),
       });
+      
+      if (updateError) {
+        console.error('❌ Erro ao atualizar usuário:', updateError);
+        return fail('Erro ao atualizar a conta');
+      }
     } else {
       console.log('✨ Creating new user');
       isNewUser = true;
       
-      const { data: newUser, error: signUpError } = await supabase.auth.admin.createUser({
+      const create = (address: string) => supabase.auth.admin.createUser({
         phone: cleanPhone,
         phone_confirm: true,
-        email: consistentEmail,
+        email: address,
         email_confirm: true,
         user_metadata: {
           name: name || '',
-          email: email || '',
+          email: address === placeholderEmail ? '' : address,
         },
       });
       
+      authEmail = email || placeholderEmail;
+      let { data: newUser, error: signUpError } = await create(authEmail);
+      
+      // E-mail já é de outra conta: a nova nasce só com o telefone.
+      if (signUpError && authEmail !== placeholderEmail) {
+        authEmail = placeholderEmail;
+        ({ data: newUser, error: signUpError } = await create(authEmail));
+      }
+      
       if (signUpError || !newUser.user) {
         console.error('❌ Signup error:', signUpError);
-        return new Response(
-          JSON.stringify({ error: 'Erro ao criar conta' }),
-          { status: 500, headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
-        );
+        return fail('Erro ao criar conta');
       }
       
       userId = newUser.user.id;
@@ -167,14 +172,16 @@ serve(async (req) => {
     
     const { data: existingProfile } = await supabase
       .from('profiles')
-      .select('username')
+      .select('username, name, email')
       .eq('id', userId)
       .maybeSingle();
+    
+    const accountEmail = isPlaceholderEmail(authEmail) ? null : authEmail;
 
     const profileData: any = {
       id: userId,
-      name: name || '',
-      email: email || null,
+      name: name || existingProfile?.name || '',
+      email: accountEmail ?? existingProfile?.email ?? null,
       phone: cleanPhone,
       updated_at: new Date().toISOString(),
       lgpd_consent_date: new Date().toISOString(),  // ✅ SEMPRE salvar consentimento
@@ -259,7 +266,7 @@ serve(async (req) => {
     
     const { data: linkData, error: linkError } = await supabase.auth.admin.generateLink({
       type: 'magiclink',
-      email: email || `${cleanPhone}@whatsapp.auth`,
+      email: authEmail,
     });
     
     if (linkError || !linkData) {
@@ -277,7 +284,7 @@ serve(async (req) => {
       type: 'magiclink',
     });
     
-    if (sessionError || !sessionData?.session) {
+    if (sessionError || !sessionData?.session || sessionData.session.user.id !== userId) {
       console.error('❌ Session creation error:', sessionError);
       return new Response(
         JSON.stringify({ error: 'Erro ao criar sessão de autenticação' }),
@@ -288,17 +295,14 @@ serve(async (req) => {
     console.log('✅ Session created successfully');
     
     // Validar acesso Hotmart automaticamente (não bloqueia login)
-    if (email) {
-      console.log('🔍 Validating Hotmart access for:', email);
+    if (accountEmail) {
+      console.log('🔍 Validating Hotmart access for:', accountEmail);
       
       try {
         const { data: hotmartData, error: hotmartError } = await supabase.functions.invoke(
           'validate-hotmart-access',
           {
-            body: { 
-              user_id: userId,
-              email: email 
-            },
+            body: { user_id: userId },
             headers: {
               Authorization: `Bearer ${sessionData.session.access_token}`
             }
