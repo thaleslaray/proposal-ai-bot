@@ -53,5 +53,14 @@ await svc(`select register_otp('+5511900000000','333333') r`);
 check('código novo vale uma vez', await svc(`select consume_otp('+5511900000000','333333') r`) === true
   && await svc(`select consume_otp('+5511900000000','333333') r`) === false);
 
+const cota = async (limite) => (await as(db, 'service_role', null, `select * from check_and_increment_prd_usage('${BIA}', ${limite})`)).rows?.[0];
+check('1ª geração cabe no limite 1', (await cota(1))?.allowed === true);
+check('2ª geração é recusada', (await cota(1))?.allowed === false);
+check('usuário não devolve a própria cota', nega(await as(db, 'authenticated', BIA, `select refund_prd_usage('${BIA}')`)));
+await as(db, 'service_role', null, `select refund_prd_usage('${BIA}')`);
+check('cota devolvida pode ser usada', (await cota(1))?.allowed === true);
+await db.exec(`update prd_usage_tracking set usage_date = current_date - 1 where user_id='${BIA}'`);
+check('dia novo zera o contador', (await cota(1))?.current_count === 1);
+
 console.log(falhas ? `${falhas} falha(s)` : 'tudo certo');
 process.exit(falhas ? 1 : 0);

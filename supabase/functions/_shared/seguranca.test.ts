@@ -140,3 +140,50 @@ describe('identidade vem do token', () => {
     expect(writes.find((w) => w[0] === tableName)[2].user_id).toBe('ana');
   });
 });
+
+describe('generate-prd', () => {
+  const idea = { idea: 'um aplicativo de receitas para a família' };
+  const openai = vi.fn();
+  let allowed: boolean;
+
+  beforeEach(() => {
+    allowed = true;
+    openai.mockReset().mockResolvedValue(new Response('{"choices":[{"message":{"content":"# PRD"}}]}'));
+    vi.stubGlobal('fetch', openai);
+    h.client.rpc = vi.fn(async (fn: string) => {
+      if (fn === 'get_prd_limit') return { data: 1, error: null };
+      if (fn === 'check_and_increment_prd_usage') return { data: [{ allowed, current_count: 1 }], error: null };
+      return { data: false, error: null };
+    });
+  });
+
+  const charges = () => h.client.rpc.mock.calls.filter((c: any[]) => c[0] === 'check_and_increment_prd_usage');
+
+  it('recusa quem não fez login, sem chamar a IA', async () => {
+    const res = await (await load('generate-prd'))(call(idea, 'chave-publica'));
+    expect(res.status).toBe(401);
+    expect(openai).not.toHaveBeenCalled();
+  });
+
+  it('sem cota não chama a IA', async () => {
+    allowed = false;
+    const res = await (await load('generate-prd'))(call(idea, 'jwt-ana'));
+    expect(res.status).toBe(429);
+    expect(openai).not.toHaveBeenCalled();
+  });
+
+  it('cobra uma vez, do usuário do token, antes da IA', async () => {
+    const res = await (await load('generate-prd'))(call(idea, 'jwt-ana'));
+    expect(res.status).toBe(200);
+    expect(charges()).toEqual([['check_and_increment_prd_usage', { p_user_id: 'ana', p_daily_limit: 1 }]]);
+    const order = h.client.rpc.mock.invocationCallOrder[h.client.rpc.mock.calls.findIndex((c: any[]) => c[0] === 'check_and_increment_prd_usage')];
+    expect(order).toBeLessThan(openai.mock.invocationCallOrder[0]);
+  });
+
+  it('devolve a cota se a IA falhar', async () => {
+    openai.mockResolvedValue(new Response('x', { status: 500 }));
+    const res = await (await load('generate-prd'))(call(idea, 'jwt-ana'));
+    expect(res.status).toBe(500);
+    expect(h.client.rpc).toHaveBeenCalledWith('refund_prd_usage', { p_user_id: 'ana' });
+  });
+});
